@@ -22,6 +22,11 @@ DRY_RUN="${DRY_RUN:-0}"
 EXCLUDE_COMMON=(
     moments.traj qn.xyz vaspout.h5
     EIGENVAL IBZKPT PCDAT POT REPORT
+    # Windows 예약 장치 이름. 첫 점 앞이 아래 중 하나면 OneDrive 와
+    # SharePoint 가 업로드를 거부한다. macOS 에서는 만들어지므로 여기서 뺀다.
+    # CONTCAR 처럼 con 으로 시작만 하는 이름은 걸리지 않는다.
+    'con' 'con.*' 'prn' 'prn.*' 'aux' 'aux.*' 'nul' 'nul.*'
+    'com[0-9]' 'com[0-9].*' 'lpt[0-9]' 'lpt[0-9].*'
 )
 # 용량의 대부분을 차지하는 것. 클라우드로는 보내지 않는다.
 # CHGCAR_sum 은 --exclude=CHGCAR 로 걸러지지 않으므로 따로 적는다.
@@ -31,6 +36,10 @@ EXCLUDE_COMMON=(
 # 157 GiB 를 차지했다. rsync 가 글롭을 직접 해석하므로 따옴표로 넘긴다.
 EXCLUDE_HEAVY=(
     WAVECAR CHGCAR CHGCAR_sum CHG PROCAR LOCPOT 'AECCAR*'
+    # 2026-09-24 추가. archive.sh 화이트리스트에 안 걸리는 것들이라
+    # 클라우드에는 올리지 않기로 했다. 외장 디스크(light)에는 계속 들어간다.
+    # POSCAR 는 start.traj(*.traj 로 보존)와 CONTCAR 로 대체된다.
+    POSCAR XDATCAR bader_charges.tsv
     # 1_cation 의 MLIP 학습 체크포인트. 학습을 다시 돌리면 나오는 것들이라
     # 뺀다. *.distcp 181 GiB, inference_ckpt.pt 91 GiB 를 줄인다.
     # *.pt 로 묶으면 trainset_oc20.pt 와 catwater_mace_ft_*.pt 최종 모델까지
@@ -88,10 +97,32 @@ run_rsync() {
     esac
 }
 
+# 전송 예정 용량(GiB)을 미리 재서 표준출력으로 낸다.
+# 측정 실패 시 -1 을 낸다. 0(이미 동기화됨)과 구분해야 한다.
+#
+# set -e 와 pipefail 이 켜져 있으면 명령 치환 안에서 rsync 가 실패하는 순간
+# 대입문이 실패로 판정되어 스크립트 전체가 조용히 죽는다. 2026-09-18 에
+# finetune 측정 중 rsync 가 코드 12(프로토콜 오류)를 내면서 그렇게 죽었다.
+# 그래서 종료 코드를 반드시 받아내고, 파이프를 치환 밖으로 뺀다.
+needed_gb() {
+    local dest="$1" name="$2"; shift 2
+    local out rc try
+    for try in 1 2; do
+        rc=0
+        out="$("$RSYNC" --dry-run --stats "$@" "$NERSC:$SCRATCH/$name" "$dest/" 2>/dev/null)" || rc=$?
+        # 24 는 전송 중 원본이 사라진 것이라 정상으로 본다.
+        (( rc == 0 || rc == 24 )) && break
+    done
+    if (( rc != 0 && rc != 24 )); then echo -1; return 0; fi
+    printf '%s' "$out" \
+      | awk '/Total transferred file size:/ {gsub(/,/,"",$5); printf "%.0f", $5/1073741824}'
+}
+
 # pull <light|heavy> <목적지> <원격 디렉터리>...
 pull() {
     local profile="$1" dest="$2"; shift 2
     local -a opts name
+    local need free
     opts=("${RSYNC_BASE[@]}" -e ssh)
     [[ "$DRY_RUN" == 1 ]] && opts+=(--dry-run --stats)
 
@@ -101,8 +132,27 @@ pull() {
     fi
 
     for name in "$@"; do
-        # 디렉터리 하나 받을 때마다 다시 확인한다. 앞 전송이 공간을 먹었을 수 있다.
         require_space "$dest" || return 0
+
+        # 전송량을 먼저 재고, 그만큼 받고도 MIN_FREE_GB 가 남는지 확인한다.
+        # rsync 는 디렉터리 중간에 멈춰 세울 수 없으니 시작 전에 걸러야 한다.
+        if [[ "$DRY_RUN" != 1 ]]; then
+            need="$(needed_gb "$dest" "$name" "${opts[@]}")"
+            need="${need:-0}"
+            if (( need < 0 )); then
+                warn "$name 전송량 측정 실패(rsync 오류), 건너뜀"
+                FAILED+=("$name (측정실패)")
+                continue
+            fi
+            free="$(free_gb "$dest")"
+            if (( free - need < MIN_FREE_GB )); then
+                warn "$name 전송량 ${need}GiB, 받으면 여유 $((free - need))GiB < 기준 ${MIN_FREE_GB}GiB, 건너뜀"
+                FAILED+=("$name (공간부족)")
+                continue
+            fi
+            log "$name 전송량 ${need}GiB, 받은 뒤 여유 $((free - need))GiB 예상"
+        fi
+
         log "$name -> $dest ($profile)"
         run_rsync "$name" "${opts[@]}" "$NERSC:$SCRATCH/$name" "$dest/"
     done
@@ -162,7 +212,28 @@ fi
 if [[ -d "$stanford" ]]; then
     # 큰 것을 뒤에 둔다. 앞의 작은 것들이 먼저 끝나고, 공간이 모자라면
     # require_space 가 큰 것 앞에서 멈춘다.
-    pull heavy "$stanford" 3_RuO2 4_MnO2 6_MNC 9_pourbaixGC 2_PAFC 7_prediction 1_cation
+    pull heavy "$stanford" 3_RuO2 4_MnO2 6_MNC 9_pourbaixGC 2_PAFC 7_prediction
+    # 1_cation 은 382 GiB 라 통째로 받으면 중간에 디스크가 차도 가드가 손을
+    # 쓸 수 없다. require_space 는 디렉터리 경계에서만 확인하므로 하위로
+    # 쪼개서 넘긴다. 4_AIMD 가 344 GiB 로 대부분이라 맨 뒤에 둔다.
+    #
+    # 2026-09-17 현재 보류 중이다. Free Up Space 로 로컬 여유를 확보한 것이
+    # 확인되면 CATION=1 을 주고 돌린다.  예)  CATION=1 archieve
+    if [[ "${CATION:-0}" == 1 ]]; then
+        pull heavy "$stanford/1_cation" \
+            1_cation/1_charge 1_cation/2_NEB 1_cation/3_PES 1_cation/5_packmol
+        # 4_AIMD 344 GiB 는 하위 11개로 쪼갠다. 3_Pt_cation_water 167.5 GiB 와
+        # 4_Au_cation_water 156.6 GiB 가 대부분이라 작은 것부터 받는다.
+        pull heavy "$stanford/1_cation/4_AIMD" \
+            1_cation/4_AIMD/scripts 1_cation/4_AIMD/mace_test \
+            1_cation/4_AIMD/6_Au_cation_water_H 1_cation/4_AIMD/data \
+            1_cation/4_AIMD/1_Pt_water_orientation 1_cation/4_AIMD/2_Au_water_orientation \
+            1_cation/4_AIMD/5_Pt_cation_water_H 1_cation/4_AIMD/figures \
+            1_cation/4_AIMD/finetune \
+            1_cation/4_AIMD/4_Au_cation_water 1_cation/4_AIMD/3_Pt_cation_water
+    else
+        log '1_cation 보류 (CATION=1 로 실행하면 받는다)'
+    fi
 else
     log "$stanford 없음, 건너뜀"
 fi
