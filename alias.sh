@@ -191,3 +191,7 @@ sed -i -e "s/mpiprocs=64/mpiprocs=40/" static.sh
 sed -i -e "s/run_vasp_flat.py/run_vasp.py/" static.sh
 sed -i -e "/#PBS -l walltime/c\#PBS -l walltime=48:00:00" static.sh
 sed -i -e "/#PBS -q/c\#PBS -q norm_skl" static.sh'
+
+# AI coding agents
+alias cy='claude --dangerously-skip-permissions'
+alias cx='codex --dangerously-bypass-approvals-and-sandbox'
