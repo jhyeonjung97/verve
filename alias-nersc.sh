@@ -10,6 +10,7 @@ alias idle='squeue -o "%.10i %.9P %.16j %.8u %.8T %.8M %.10l %.6D %.15R" --me --
 squeue -o "%.10i %.9P %.16j %.8u %.8T %.8M %.10l %.6D %.15R" --me --sort=i | grep "30:00" | grep regular'
 alias open='sh ~/bin/verve/open.sh'
 alias cx='codex --approve-for-me -C /global/homes/j/jiuy97 --add-dir /pscratch/sd/j/jiuy97'
+alias touch-all='find /pscratch/sd/j/jiuy97 -exec touch -h {} +'
 
 alias qdel='scancel'
 alias qdel-all="squeue | grep jiuy97 | awk '{print \$1}' | xargs -I {} scancel {}"
