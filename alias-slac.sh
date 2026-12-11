@@ -13,6 +13,6 @@ alias idle='squeue -o "%.10i %.9P %.16j %.8u %.8T %.8M %.10l %.6D %.15R" --me --
 squeue -o "%.10i %.9P %.16j %.8u %.8T %.8M %.10l %.6D %.15R" --me --sort=i | grep "30:00" | grep regular'
 alias cx='codex --approve-for-me -C /sdf/home/j/jiuy97 --add-dir /sdf/data/suncat/suncatlustre/hailey'
 alias qdel='scancel'
-
+alias byebye='find . -type f -exec touch -- {} +'
 alias k='python ~/bin/verve/show_kpoints.py POSCAR
 python ~/bin/verve/show_kpoints.py CONTCAR'
