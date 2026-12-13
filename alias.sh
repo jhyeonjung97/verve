@@ -193,5 +193,5 @@ sed -i -e "/#PBS -l walltime/c\#PBS -l walltime=48:00:00" static.sh
 sed -i -e "/#PBS -q/c\#PBS -q norm_skl" static.sh'
 
 # AI coding agents
-alias cy='claude --dangerously-skip-permissions'
-alias cx='codex --approve-for-me -C /Users/jiuy97'
+alias cx='claude --dangerously-skip-permissions'
+alias cy='codex --approve-for-me -C /Users/jiuy97'
